@@ -1,4 +1,4 @@
-"""Bitfinex public 1-minute candles, one file per UTC day, numbers exactly as sent; used by fetch.py."""
+"""Bitfinex public candles (1 minute, or what BAR says), one file per UTC day, numbers exactly as sent; used by fetch.py."""
 import calendar
 import decimal
 import hashlib
@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from http.client import HTTPException
 
-INTERVAL = os.environ.get("BAR", "1m")                  # one bar, here and in fetch.py; only the tests set another
+INTERVAL = os.environ.get("BAR", "1m")                  # one bar, here and in fetch.py; BAR sets another
 STEP = {"1m": 60, "5m": 300, "15m": 900}[INTERVAL]      # its length in seconds
 FIRST_DAY, LAST_DAY = "2022-01-01", "2026-11-19"
 BASE = "https://api-pub.bitfinex.com/v2"

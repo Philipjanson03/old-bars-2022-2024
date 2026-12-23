@@ -3,14 +3,16 @@ name: run once
 on: workflow_dispatch
 permissions:
   contents: read
+env:
+  BAR: 5m
 jobs:
   fetch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [BTC, ETH, XRP, SOL, DOGE, ADA, SHIB, gold, usdt]
+        part: [gold]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: fetch
