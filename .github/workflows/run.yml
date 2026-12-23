@@ -6,23 +6,25 @@ permissions:
 jobs:
   fetch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [coins, gold, usdt]
+        part: [BTC, ETH, XRP, SOL, DOGE, ADA, SHIB, gold, usdt]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: fetch
         run: python3 -B fetch.py ${{ matrix.part }} "$RUNNER_TEMP/out"
       - name: encrypt
+        shell: bash
         run: |
-          tar -czf "$RUNNER_TEMP/out.tgz" -C "$RUNNER_TEMP/out" .
-          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/out.tgz" -out "$RUNNER_TEMP/${{ matrix.part }}.cms" recipient.pem
+          tar -cf - -C "$RUNNER_TEMP/out" . | xz -9 -T0 > "$RUNNER_TEMP/out.txz"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$RUNNER_TEMP/out.txz" -out "$RUNNER_TEMP/${{ matrix.part }}.cms" recipient.pem
           sha256sum "$RUNNER_TEMP/${{ matrix.part }}.cms" | cut -c1-64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ matrix.part }}
           path: ${{ runner.temp }}/${{ matrix.part }}.cms
-          retention-days: 1
+          retention-days: 3
+          compression-level: 0
           if-no-files-found: error

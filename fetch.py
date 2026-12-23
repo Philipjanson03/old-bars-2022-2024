@@ -1,12 +1,12 @@
-"""One-off download of public 15-minute price bars, 2022-01-01 to 2026-11-19. The log holds counts and dates only.
+"""One-off download of public 1-minute price bars, 2022-01-01 to 2026-11-19. The log holds counts and dates only.
 
-    python3 -B fetch.py coins <folder>   seven coins against USDT, Binance's public archive
+    python3 -B fetch.py BTC <folder>     one coin against USDT, Binance's public archive (or ETH XRP SOL DOGE ADA SHIB)
     python3 -B fetch.py gold <folder>    XAUT against USDT, Bitfinex
     python3 -B fetch.py usdt <folder>    USDT against the US dollar, Bitfinex
 
 Every archive file is checked against its published SHA-256. Numbers are kept exactly as sent. A missing bar stays absent
 and is listed in the manifest. A refusal by a source, or a file the archive does not hold, stops the run. Anything
-malformed: exit 2, nothing written.
+malformed: exit 2, nothing written. A coin's bars go into one file for each range of days in RANGES.
 """
 import concurrent.futures
 import decimal
@@ -27,6 +27,7 @@ from bitfinex import INTERVAL, STEP, Refused, day_start, iso
 BASE = "https://data.binance.vision/data/spot"
 TERMS = "Binance Vision Dataset Terms v1.1 (2026-12-21): CC BY-NC-SA 4.0, personal research; not to be redistributed"
 COINS = ("BTC", "ETH", "XRP", "SOL", "DOGE", "ADA", "SHIB")
+RANGES = (("2022-01-01", "2026-04-16"), ("2026-04-17", "2026-09-14"), ("2026-09-15", "2026-11-19"))
 OUT = ("data", "binance", "history-" + INTERVAL)
 HEADER = "open_time_utc,open,high,low,close,volume,close_time_utc,quote_volume,trades"
 WHOLE = re.compile(r"\d+\Z")
@@ -86,8 +87,8 @@ def file_rows(raw, name, start, end):
     return rows
 
 
-def one_coin(http, pair, asked, sleep):
-    """-> (the file's bytes, its manifest entry)"""
+def coin_rows(http, pair, asked, sleep):
+    """-> (every row of the archive's files asked for, where each file came from)"""
     rows, sources = [], []
     for kind, label, start, end in asked:
         name = "%s-%s-%s" % (pair, INTERVAL, label)
@@ -98,34 +99,49 @@ def one_coin(http, pair, asked, sleep):
             raise Refused("%s.zip does not match its published checksum" % name)
         rows += file_rows(raw, name, start, end)
         sources.append({"zip": name + ".zip", "sha256": got, "published_checksum": "verified"})
+    return rows, sources
+
+
+def range_file(rows, first, last, pair):
+    """The rows from the first day to the last -> (the file's bytes, its manifest entry)"""
+    start, end = day_start(first), day_start(last) + 86400
+    rows = [r for r in rows if start <= r[0] < end]
     if not rows:
-        raise Refused("no bar at all for %s" % pair)
-    start, end = asked[0][2], asked[-1][3]
+        raise Refused("no bar at all for %s from %s to %s" % (pair, first, last))
     data = (HEADER + "\n" + "".join(r[1] + "\n" for r in rows)).encode("ascii")
     return data, {"rows": len(rows), "bars_expected": (end - start) // STEP, "first_bar": iso(rows[0][0]),
                   "last_bar": iso(rows[-1][0]), "gaps": fx.gaps([r[0] for r in rows], start, end),
                   "anomalies": [{"time": iso(r[0]), "kind": r[2]} for r in rows if r[2]],
-                  "sha256": hashlib.sha256(data).hexdigest(), "sources": sources}
+                  "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def fetch_coins(root, http, sleep, commit, now, coins=COINS, first=fx.FIRST_DAY, last=fx.LAST_DAY):
-    folder, asked = os.path.join(root, *OUT), pieces(first, last)
+def fetch_coins(root, http, sleep, commit, now, coins=COINS, ranges=RANGES):
+    folder, asked = os.path.join(root, *OUT), pieces(ranges[0][0], ranges[-1][1])
     if os.path.exists(folder):
         raise Refused("%s exists already - this fetch runs once" % OUT[-1])
     with concurrent.futures.ThreadPoolExecutor(len(coins)) as pool:
-        got = dict(zip(coins, pool.map(lambda c: one_coin(http, c + "USDT", asked, sleep), coins)))
+        got = dict(zip(coins, pool.map(lambda c: coin_rows(http, c + "USDT", asked, sleep), coins)))
+    files = {}
+    for coin, (rows, _) in got.items():
+        mine = {"%s_%s_%s_to_%s.csv" % (coin, INTERVAL, first, last): range_file(rows, first, last, coin + "USDT")
+                for first, last in ranges}
+        if sum(entry["rows"] for _, entry in mine.values()) != len(rows):
+            raise Refused("a bar of %s lies in none of the ranges, or in two" % coin)
+        files.update(mine)
     os.makedirs(folder)
-    for coin, (data, entry) in got.items():
-        with open(os.path.join(folder, "%s_%s.csv" % (coin, INTERVAL)), "wb") as fh:
+    for name, (data, entry) in files.items():
+        with open(os.path.join(folder, name), "wb") as fh:
             fh.write(data)
-        print("%s: bars %d of %d, %s to %s, gaps %d, anomalies %d, files verified %d"
-              % (coin, entry["rows"], entry["bars_expected"], entry["first_bar"], entry["last_bar"], len(entry["gaps"]),
-                 len(entry["anomalies"]), len(entry["sources"])))
-    with open(os.path.join(folder, "MANIFEST.json"), "w", encoding="ascii", newline="\n") as fh:
+        print("%s: bars %d of %d, %s to %s, gaps %d, anomalies %d"
+              % (name[:-4], entry["rows"], entry["bars_expected"], entry["first_bar"], entry["last_bar"], len(entry["gaps"]),
+                 len(entry["anomalies"])))
+    for coin, (_, sources) in got.items():
+        print("%s: archive files verified %d" % (coin, len(sources)))
+    with open(os.path.join(folder, "MANIFEST-%s.json" % "-".join(coins)), "w", encoding="ascii", newline="\n") as fh:
         json.dump({"source": BASE, "terms": TERMS, "pairs": [c + "USDT" for c in coins], "interval": INTERVAL,
-                   "range_asked": [first, last], "fetched_at": iso(int(now)), "tool_commit": commit,
-                   "files": {"%s_%s.csv" % (c, INTERVAL): entry for c, (_, entry) in got.items()}},
-                  fh, indent=1, sort_keys=True)
+                   "ranges": ranges, "fetched_at": iso(int(now)), "tool_commit": commit,
+                   "files": {name: entry for name, (_, entry) in files.items()},
+                   "sources": {coin: sources for coin, (_, sources) in got.items()}}, fh, indent=1, sort_keys=True)
         fh.write("\n")
 
 
@@ -139,7 +155,8 @@ def in_repository(folder):
 
 
 def main(argv, http, sleep=time.sleep, commit=None, now=None, **asked):
-    parts = {"coins": fetch_coins, **{m: functools.partial(fx.fetch_market, m) for m in fx.MARKETS}}
+    parts = {**{c: functools.partial(fetch_coins, coins=(c,)) for c in COINS},
+             **{m: functools.partial(fx.fetch_market, m) for m in fx.MARKETS}}
     if len(argv) != 2 or argv[0] not in parts:
         print("usage: fetch.py %s <folder outside any repository>" % "|".join(parts))
         return 2
